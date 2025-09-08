@@ -228,10 +228,11 @@ export async function action({ request }: { request: Request }) {
     }
     const pool = new Pool({
       connectionString,
-      ssl: process.env.NODE_ENV === "production" 
-        ? { rejectUnauthorized: true }
-        : { rejectUnauthorized: false }, // Only disable in development
+      ssl: process.env.NODE_ENV === "production"
+        ? { rejectUnauthorized: true }  // enforce SSL in production
+        : false,                        // no SSL for local/dev
     });
+    
     try {
       if (name) {
         await pool.query(

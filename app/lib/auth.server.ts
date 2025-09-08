@@ -60,13 +60,11 @@ export const auth = betterAuth({
   // Let Better Auth auto-detect baseURL from the request
   database: new Pool({
     connectionString,
-    ssl: connectionString.includes('supabase.co') 
-      ? { rejectUnauthorized: false } // Supabase uses certificates that may not be trusted by Node.js
-      : process.env.NODE_ENV === "production" 
-        ? { rejectUnauthorized: true }
-        : { rejectUnauthorized: false },
+    ...(process.env.NODE_ENV === "production" || connectionString.includes("supabase.co")
+        ? { ssl: { rejectUnauthorized: !connectionString.includes("supabase.co") } }
+        : {}), // <-- remove ssl for local dev
   }),
-
+  
   // Add debugging and callback configuration
   logger: {
     level: "debug",

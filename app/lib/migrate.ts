@@ -17,13 +17,14 @@ async function run() {
   }
 
   const pool = new Pool({
-    connectionString,
-    ssl: connectionString.includes('supabase.co') 
-      ? { rejectUnauthorized: false } // Supabase uses certificates that may not be trusted by Node.js
-      : process.env.NODE_ENV === "production" 
-        ? { rejectUnauthorized: true }
-        : { rejectUnauthorized: false },
+  connectionString,
+  ssl: connectionString.includes('supabase.co')
+    ? { rejectUnauthorized: false }       // Supabase needs SSL but can skip certificate check
+    : process.env.NODE_ENV === "production"
+      ? { rejectUnauthorized: true }      // Production with SSL
+      : false,                             // Local dev / non-SSL server
   });
+
   const client = await pool.connect();
   try {
     await client.query("begin");

@@ -53,9 +53,7 @@ export async function loader({ request }: { request: Request }) {
   if (pathname.endsWith("/api/storage") && request.method === "GET") {
     const userId = await requireUserId(request);
 
-    // Query the materialized view user_storage to get total_storage_bytes for this user
-    // Create a transient Pool to avoid coupling to repo internals
-
+    // Dynamic storage calculation from the assets table
     // @ts-ignore
     const { Pool } = await import("pg");
     const rawDbUrl = process.env.DATABASE_URL || "";
@@ -67,25 +65,24 @@ export async function loader({ request }: { request: Request }) {
     } catch {
       console.error("Invalid database URL");
     }
+
     const pool = new Pool({
       connectionString,
-      ssl: process.env.NODE_ENV === "production" 
+      ssl: process.env.NODE_ENV === "production"
         ? { rejectUnauthorized: true }
-        : { rejectUnauthorized: false }, // Only disable in development
+        : false,
     });
 
     let usedBytes = 0;
     try {
       const res = await pool.query<{ total_storage_bytes: string | number }>(
-        `select total_storage_bytes from user_storage where user_id = $1 limit 1`,
+        `SELECT COALESCE(SUM(size_bytes), 0) AS total_storage_bytes
+         FROM assets
+         WHERE user_id = $1 AND deleted_at IS NULL`,
         [userId]
       );
-      if (res.rows.length > 0) {
-        const val = res.rows[0].total_storage_bytes;
-        usedBytes =
-          typeof val === "string" ? parseInt(val, 10) : Number(val || 0);
-        if (!Number.isFinite(usedBytes) || usedBytes < 0) usedBytes = 0;
-      }
+      usedBytes = Number(res.rows[0]?.total_storage_bytes || 0);
+      if (!Number.isFinite(usedBytes) || usedBytes < 0) usedBytes = 0;
     } finally {
       await pool.end().catch(() => {});
     }

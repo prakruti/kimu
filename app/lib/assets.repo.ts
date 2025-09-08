@@ -22,6 +22,7 @@ function getPool(): Pool {
   if (!pool) {
     const rawDbUrl = process.env.DATABASE_URL || "";
     let connectionString = rawDbUrl;
+
     try {
       const u = new URL(rawDbUrl);
       u.search = "";
@@ -29,15 +30,15 @@ function getPool(): Pool {
     } catch {
       // keep as-is
     }
+
     pool = new Pool({
       connectionString,
-      ssl: connectionString.includes('supabase.co') 
-        ? { rejectUnauthorized: false } // Supabase uses certificates that may not be trusted by Node.js
-        : process.env.NODE_ENV === "production" 
-          ? { rejectUnauthorized: true }
-          : { rejectUnauthorized: false },
+      ssl: process.env.NODE_ENV === "production"
+        ? { rejectUnauthorized: true }  // Production with SSL
+        : false,                         // Local dev / non-SSL server
     });
   }
+
   return pool;
 }
 
