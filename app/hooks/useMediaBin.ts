@@ -3,6 +3,8 @@ import axios from "axios"
 import { type MediaBinItem, type ScrubberState } from "~/components/timeline/types"
 import { generateUUID } from "~/utils/uuid"
 import { apiUrl } from "~/utils/api"
+import { useParams } from "react-router";
+import { useAuth } from "~/hooks/useAuth";
 
 // Delete media file from server
 export const deleteMediaFile = async (
@@ -13,6 +15,7 @@ export const deleteMediaFile = async (
       apiUrl(`/media/${encodeURIComponent(filename)}`),
       {
         method: "DELETE",
+        credentials: 'include', // Include authentication cookies
       }
     );
 
@@ -51,6 +54,7 @@ export const cloneMediaFile = async (
       headers: {
         "Content-Type": "application/json",
       },
+      credentials: 'include', // Include authentication cookies
       body: JSON.stringify({
         filename,
         originalName,
@@ -163,14 +167,9 @@ export const useMediaBin = (
 ) => {
   const [mediaBinItems, setMediaBinItems] = useState<MediaBinItem[]>([]);
   const [isMediaLoading, setIsMediaLoading] = useState<boolean>(true);
-  const projectId = (() => {
-    try {
-      const m = window.location.pathname.match(/\/project\/([^/]+)/);
-      return m ? m[1] : null;
-    } catch {
-      return null;
-    }
-  })();
+  const params = useParams();
+  const projectId = params?.id as string | undefined;
+  const { user } = useAuth();
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -241,7 +240,7 @@ export const useMediaBin = (
   }, []);
 
   const handleAddMediaToBin = useCallback(async (file: File) => {
-    const id = generateUUID();
+    const id = generateUUID(); // This will be our videoId
     const name = file.name;
     let mediaType: "video" | "image" | "audio";
     if (file.type.startsWith("video/")) mediaType = "video";
@@ -261,13 +260,13 @@ export const useMediaBin = (
       const metadata = await getMediaMetadata(file, mediaType);
       console.log("Media metadata:", metadata);
 
-      // Add item to media bin immediately with upload progress tracking
+      // Add item to media bin immediately
       const newItem: MediaBinItem = {
         id,
         name,
         mediaType,
         mediaUrlLocal,
-        mediaUrlRemote: null, // Will be set after successful upload
+        mediaUrlRemote: null,
         durationInSeconds: metadata.durationInSeconds ?? 0,
         media_width: metadata.width,
         media_height: metadata.height,
@@ -280,17 +279,27 @@ export const useMediaBin = (
       };
       setMediaBinItems(prev => [...prev, newItem]);
 
+      // Create FormData with hierarchical info
       const formData = new FormData();
       formData.append('media', file);
+      formData.append('videoId', id);
+      if (projectId) {
+        formData.append('projectId', projectId);
+      }
 
-      console.log("Uploading file to server...");
+      console.log("Uploading file to server with hierarchical structure...");
       const uploadResponse = await axios.post(apiUrl('/upload'), formData, {
+        headers: {
+          // Send actual user ID from auth context
+          'x-user-id': user?.id || 'anonymous',
+          'x-project-id': projectId || 'default',
+        },
+        withCredentials: true, // Include authentication cookies
         onUploadProgress: (progressEvent) => {
           if (progressEvent.total) {
             const percentCompleted = Math.round((progressEvent.loaded * 100) / progressEvent.total);
             console.log(`Upload progress: ${percentCompleted}%`);
 
-            // Update upload progress in the media bin
             setMediaBinItems(prev =>
               prev.map(item =>
                 item.id === id
@@ -305,7 +314,7 @@ export const useMediaBin = (
       const uploadResult = uploadResponse.data;
       console.log("Upload successful:", uploadResult);
 
-      // Update item with successful upload result and remove progress tracking
+      // Update with hierarchical URL structure
       setMediaBinItems(prev =>
         prev.map(item =>
           item.id === id
@@ -313,7 +322,11 @@ export const useMediaBin = (
               ...item,
               mediaUrlRemote: uploadResult.fullUrl,
               isUploading: false,
-              uploadProgress: null
+              uploadProgress: null,
+              // Store additional metadata
+              userId: uploadResult.userId,
+              projectId: uploadResult.projectId,
+              relativePath: uploadResult.relativePath
             }
             : item
         )
@@ -321,14 +334,10 @@ export const useMediaBin = (
 
     } catch (error) {
       console.error("Error adding media to bin:", error);
-      const errorMessage = error instanceof Error ? error.message : "Unknown error";
-
-      // Remove the failed item from media bin
       setMediaBinItems(prev => prev.filter(item => item.id !== id));
-
-      throw new Error(`Failed to add media: ${errorMessage}`);
+      throw new Error(`Failed to add media: ${error instanceof Error ? error.message : "Unknown error"}`);
     }
-  }, []);
+  }, [projectId]);
 
   const handleAddTextToBin = useCallback((
     textContent: string,

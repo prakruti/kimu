@@ -210,6 +210,10 @@ export async function action({ request }: { request: Request }) {
     const forwardRes = await fetch(uploadUrl, {
       method: "POST",
       body: form,
+      headers: {
+        'x-user-id': userId,
+        'x-project-id': projectIdHeader || 'default',
+      },
     });
 
     if (!forwardRes.ok) {

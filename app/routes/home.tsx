@@ -74,6 +74,7 @@ export default function TimelineEditor() {
   const params = useParams();
   const projectId = params?.id as string | undefined;
   const [projectName, setProjectName] = useState<string>("");
+  const { user, isLoading: isAuthLoading, isSigningIn, signInWithGoogle, signOut } = useAuth();
 
   const [width, setWidth] = useState<number>(1920);
   const [height, setHeight] = useState<number>(1080);
@@ -411,9 +412,9 @@ export default function TimelineEditor() {
       return;
     }
 
-    handleRenderVideo(getTimelineData, timeline, isAutoSize ? null : width, isAutoSize ? null : height, getPixelsPerSecond);
+    handleRenderVideo(getTimelineData, timeline, isAutoSize ? null : width, isAutoSize ? null : height, getPixelsPerSecond, user?.id, params.id);
     toast.info("Starting render...");
-  }, [handleRenderVideo, getTimelineData, timeline, width, height, isAutoSize, timelineData, getPixelsPerSecond]);
+  }, [handleRenderVideo, getTimelineData, timeline, width, height, isAutoSize, timelineData, getPixelsPerSecond, user?.id, params.id]);
 
   const handleLogTimelineData = useCallback(() => {
     if (timelineData.length === 0) {
@@ -674,8 +675,6 @@ export default function TimelineEditor() {
       timelineContainer.removeEventListener("wheel", handleWheel);
     };
   }, [handleZoomIn, handleZoomOut]);
-
-  const { user, isLoading: isAuthLoading, isSigningIn, signInWithGoogle, signOut } = useAuth();
 
   return (
     <div

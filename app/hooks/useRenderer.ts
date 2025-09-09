@@ -17,7 +17,9 @@ export const useRenderer = () => {
       timeline: TimelineState,
       compositionWidth: number | null,
       compositionHeight: number | null,
-      getPixelsPerSecond: () => number
+      getPixelsPerSecond: () => number,
+      userId?: string,
+      projectId?: string
     ) => {
       setIsRendering(true);
       setRenderStatus("Starting render...");
@@ -27,7 +29,7 @@ export const useRenderer = () => {
         // Test server connection first
         setRenderStatus("Connecting to render server...");
         try {
-          await axios.get(apiUrl("/health"), { timeout: 5000 });
+          await axios.get(apiUrl("/health"), { timeout: 5000, withCredentials: true });
         } catch (healthError) {
           throw new Error(
             "Cannot connect to render server. Make sure the server is running on http://localhost:8000"
@@ -104,6 +106,11 @@ export const useRenderer = () => {
             getPixelsPerSecond: getPixelsPerSecond(),
           },
           {
+            headers: {
+              'x-user-id': userId || 'anonymous',
+              'x-project-id': projectId || 'default',
+            },
+            withCredentials: true, // Include authentication cookies
             responseType: "blob",
             timeout: 900000,
             onDownloadProgress: (progressEvent) => {

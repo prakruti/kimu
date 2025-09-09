@@ -161,6 +161,26 @@ export async function action({ request }: { request: Request }) {
     const proj = await getProjectById(id);
     if (!proj || proj.user_id !== userId)
       return new Response("Not Found", { status: 404 });
+    
+    // Clean up project directory
+    try {
+      const projectDir = path.resolve("out", userId, id);
+      if (fs.existsSync(projectDir)) {
+        // Remove all files in the project directory
+        const files = fs.readdirSync(projectDir);
+        for (const file of files) {
+          const filePath = path.join(projectDir, file);
+          if (fs.existsSync(filePath)) {
+            fs.unlinkSync(filePath);
+          }
+        }
+        // Remove the project directory itself
+        fs.rmdirSync(projectDir);
+      }
+    } catch (error) {
+      console.error("Failed to delete project files:", error);
+    }
+    
     // cascade delete assets (files + soft delete rows)
     try {
       const assets = await listAssetsByUser(userId, id);

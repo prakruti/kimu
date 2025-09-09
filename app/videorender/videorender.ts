@@ -5,62 +5,157 @@ import express, { type Request, type Response } from 'express';
 import cors from 'cors';
 import fs from 'fs';
 import multer from 'multer';
+import { auth } from '../lib/auth.server';
+
+// Helper function to get user ID from authenticated session
+async function requireUserId(request: Request): Promise<string> {
+  try {
+    // Convert Express headers to Headers object for Better Auth
+    const headers = new Headers();
+    Object.entries(request.headers).forEach(([key, value]) => {
+      if (typeof value === 'string') {
+        headers.set(key, value);
+      } else if (Array.isArray(value)) {
+        headers.set(key, value.join(', '));
+      }
+    });
+    
+    const session = await auth.api?.getSession?.({ headers });
+    const uid: string | undefined =
+      session?.user?.id || session?.session?.userId;
+    if (uid) return String(uid);
+  } catch (error) {
+    console.error("Failed to get session from Better Auth:", error);
+  }
+  
+  // Fallback to fetch session endpoint
+  const host = 
+    (typeof request.headers['x-forwarded-host'] === 'string' ? request.headers['x-forwarded-host'] : 
+     Array.isArray(request.headers['x-forwarded-host']) ? request.headers['x-forwarded-host'][0] : null) ||
+    (typeof request.headers['host'] === 'string' ? request.headers['host'] : 
+     Array.isArray(request.headers['host']) ? request.headers['host'][0] : null) ||
+    "localhost:5173";
+    
+  const proto = 
+    (typeof request.headers['x-forwarded-proto'] === 'string' ? request.headers['x-forwarded-proto'] : 
+     Array.isArray(request.headers['x-forwarded-proto']) ? request.headers['x-forwarded-proto'][0] : null) ||
+    (host.includes("localhost") ? "http" : "https");
+    
+  const base = `${proto}://${host}`;
+  
+  try {
+    const cookieHeader = 
+      typeof request.headers.cookie === 'string' ? request.headers.cookie : 
+      Array.isArray(request.headers.cookie) ? request.headers.cookie[0] : "";
+      
+    const res = await fetch(`${base}/api/auth/session`, {
+      headers: { Cookie: cookieHeader },
+    });
+    
+    if (!res.ok) {
+      throw new Error(`Session fetch failed with status: ${res.status}`);
+    }
+    
+    const json = await res.json().catch(() => ({}));
+    const uid2: string | undefined =
+      json?.user?.id ||
+      json?.userId ||
+      json?.session?.userId ||
+      json?.data?.user?.id;
+    
+    if (!uid2) {
+      throw new Error("No valid user ID found in session");
+    }
+    
+    return String(uid2);
+  } catch (error) {
+    console.error("Authentication failed:", error);
+    throw new Error("Authentication required");
+  }
+}
 
 // The composition you want to render
 const compositionId = 'TimelineComposition';
 
-// You only have to create a bundle once, and you may reuse it
-// for multiple renders that you can parametrize using input props.
-const bundleLocation = await bundle({
-  entryPoint: path.resolve('./app/videorender/index.ts'),
-  // If you have a webpack override in remotion.config.ts, pass it here as well.
-  webpackOverride: (config) => config,
-});
+// Global variable to store the bundle location
+let bundleLocation: string | null = null;
+let bundlePromise: Promise<string> | null = null;
 
-console.log(bundleLocation);
-
-// Ensure output directory exists
-if (!fs.existsSync('out')) {
-  fs.mkdirSync('out', { recursive: true });
+// Function to initialize the bundle
+async function initializeBundle(): Promise<string> {
+  if (bundleLocation) {
+    return bundleLocation;
+  }
+  
+  if (bundlePromise) {
+    return bundlePromise;
+  }
+  
+  console.log('🔄 Starting bundle creation...');
+  bundlePromise = bundle({
+    entryPoint: path.resolve('./app/videorender/index.ts'),
+    // If you have a webpack override in remotion.config.ts, pass it here as well.
+  });
+  
+  try {
+    bundleLocation = await bundlePromise;
+    console.log('✅ Bundle created successfully:', bundleLocation);
+    return bundleLocation;
+  } catch (error) {
+    console.error('❌ Bundle creation failed:', error);
+    bundlePromise = null; // Reset promise so we can retry
+    throw error;
+  }
 }
 
+const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 8000;
 const app = express();
-app.use(express.json());
-app.use(cors());
 
-// Static file serving for the out/ directory
-app.use('/media', express.static(path.resolve('out'), {
-  dotfiles: 'deny',
-  index: false
+// Enable CORS for all routes
+app.use(cors({
+  origin: ['http://localhost:5173', 'http://localhost:3000'],
+  credentials: true
 }));
 
-// Configure multer for file uploads
+// Parse JSON bodies
+app.use(express.json());
+
+// Serve static files from out/ directory with CORS headers
+app.use('/media', express.static('out', {
+  dotfiles: 'deny',
+  index: false,
+  setHeaders: (res, path) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  }
+}));
+
+// Configure multer for temporary storage - we'll handle auth and move files in the endpoint
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    // Ensure out directory exists
-    if (!fs.existsSync('out')) {
-      fs.mkdirSync('out', { recursive: true });
+    // Use temporary directory, we'll move to proper location after auth
+    const tempDir = path.join('out', 'temp');
+    if (!fs.existsSync(tempDir)) {
+      fs.mkdirSync(tempDir, { recursive: true });
     }
-    cb(null, 'out/');
+    cb(null, tempDir);
   },
   filename: (req, file, cb) => {
-    // Generate unique filename with timestamp
-    const timestamp = Date.now();
-    const originalName = file.originalname;
-    const extension = path.extname(originalName);
-    const nameWithoutExt = path.basename(originalName, extension);
-    const uniqueName = `${nameWithoutExt}_${timestamp}${extension}`;
-    cb(null, uniqueName);
+    // Generate temporary filename
+    const tempId = `temp_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    const extension = path.extname(file.originalname);
+    const filename = `${tempId}${extension}`;
+    cb(null, filename);
   }
 });
 
 const upload = multer({
   storage,
   limits: {
-    fileSize: 500 * 1024 * 1024, // 500MB limit (we'll do no limits later)
+    fileSize: 500 * 1024 * 1024, // 500MB limit
   },
   fileFilter: (req, file, cb) => {
-    // Accept common media file types
     const allowedTypes = /\.(mp4|webm|mov|avi|mkv|flv|wmv|m4v|mp3|wav|aac|ogg|flac|jpg|jpeg|png|gif|bmp|webp)$/i;
     if (allowedTypes.test(file.originalname)) {
       cb(null, true);
@@ -70,80 +165,161 @@ const upload = multer({
   }
 });
 
-// List files in out/ directory
-app.get('/media', (req: Request, res: Response): void => {
+// Update the upload endpoint
+app.post('/upload', upload.single('media'), async (req: Request, res: Response): Promise<void> => {
   try {
-    const outDir = path.resolve('out');
-    if (!fs.existsSync(outDir)) {
-      res.json({ files: [] });
-      return;
-    }
+    console.log('📁 Upload request received');
+    console.log('📁 Request body:', req.body);
+    console.log('📁 File info:', req.file ? {
+      filename: req.file.filename,
+      originalname: req.file.originalname,
+      size: req.file.size,
+      path: req.file.path
+    } : 'No file');
 
-    const files = fs.readdirSync(outDir).map(filename => {
-      const filePath = path.join(outDir, filename);
-      const stats = fs.statSync(filePath);
-      return {
-        name: filename,
-        url: `/media/${encodeURIComponent(filename)}`,
-        size: stats.size,
-        modified: stats.mtime,
-        isDirectory: stats.isDirectory()
-      };
-    }).filter(file => !file.isDirectory); // Only show files, not directories
-
-    res.json({ files });
-  } catch (error) {
-    console.error('Error listing files:', error);
-    res.status(500).json({ error: 'Failed to list files' });
-  }
-});
-
-// File upload endpoint
-app.post('/upload', upload.single('media'), (req: Request, res: Response): void => {
-  try {
     if (!req.file) {
       res.status(400).json({ error: 'No file uploaded' });
       return;
     }
 
-    const fileUrl = `/media/${encodeURIComponent(req.file.filename)}`;
-    const fullUrl = `http://localhost:${port}${fileUrl}`; // Direct backend URL for Remotion
+    // Authenticate user
+    let userId: string;
+    try {
+      userId = await requireUserId(req);
+      console.log(`🔐 User authenticated for upload: ${userId}`);
+    } catch (error) {
+      console.log(`❌ Authentication failed for upload: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      // Clean up temporary file
+      if (fs.existsSync(req.file.path)) {
+        fs.unlinkSync(req.file.path);
+      }
+      res.status(401).json({ 
+        error: 'Authentication required',
+        details: error instanceof Error ? error.message : 'Unknown error'
+      });
+      return;
+    }
 
-    console.log(`📁 File uploaded: ${req.file.originalname} -> ${req.file.filename}`);
+    const projectId = req.headers['x-project-id'] || req.body.projectId || req.query.projectId || 'default';
+    const videoId = req.body.videoId || `video_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    const extension = path.extname(req.file.originalname);
+    
+    // Create final directory structure
+    const finalDir = path.join('out', userId, projectId);
+    if (!fs.existsSync(finalDir)) {
+      fs.mkdirSync(finalDir, { recursive: true });
+    }
+    
+    // Generate final filename
+    const finalFilename = `${videoId}${extension}`;
+    const finalPath = path.join(finalDir, finalFilename);
+    
+    // Move file from temp to final location
+    fs.renameSync(req.file.path, finalPath);
+    
+    // Construct the hierarchical path for the URL
+    const relativePath = `${userId}/${projectId}/${finalFilename}`;
+    const fileUrl = `/media/${relativePath}`;
+    const fullUrl = `http://localhost:${port}${fileUrl}`;
+
+    console.log(`📁 File uploaded successfully: ${req.file.originalname} -> ${relativePath}`);
 
     res.json({
       success: true,
-      filename: req.file.filename,
+      filename: finalFilename,
       originalName: req.file.originalname,
       url: fileUrl,
       fullUrl: fullUrl,
       size: req.file.size,
-      path: req.file.path
+      path: finalPath,
+      userId: userId,
+      projectId: projectId,
+      videoId: videoId,
+      relativePath: relativePath
     });
   } catch (error) {
     console.error('Upload error:', error);
-    res.status(500).json({ error: 'File upload failed' });
+    
+    // Clean up temporary file if it exists
+    if (req.file && fs.existsSync(req.file.path)) {
+      try {
+        fs.unlinkSync(req.file.path);
+      } catch (cleanupError) {
+        console.warn('Could not clean up temp file:', cleanupError);
+      }
+    }
+    
+    res.status(500).json({ 
+      error: 'File upload failed', 
+      details: error instanceof Error ? error.message : 'Unknown error'
+    });
   }
 });
 
 // Bulk file upload endpoint
-app.post('/upload-multiple', upload.array('media', 10), (req: Request, res: Response): void => {
+app.post('/upload-multiple', upload.array('media', 10), async (req: Request, res: Response): Promise<void> => {
   try {
     if (!req.files || req.files.length === 0) {
       res.status(400).json({ error: 'No files uploaded' });
       return;
     }
 
-    const uploadedFiles = (req.files as Express.Multer.File[]).map(file => ({
-      filename: file.filename,
-      originalName: file.originalname,
-      url: `/media/${encodeURIComponent(file.filename)}`,
-      fullUrl: `http://localhost:${port}/media/${encodeURIComponent(file.filename)}`, // Direct backend URL for Remotion
-      size: file.size,
-      path: file.path
-    }));
+    // Authenticate user
+    let userId: string;
+    try {
+      userId = await requireUserId(req);
+      console.log(`🔐 User authenticated for bulk upload: ${userId} (${(req.files as Express.Multer.File[]).length} files)`);
+    } catch (error) {
+      console.log(`❌ Authentication failed for bulk upload: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      // Clean up temporary files
+      (req.files as Express.Multer.File[]).forEach(file => {
+        if (fs.existsSync(file.path)) {
+          fs.unlinkSync(file.path);
+        }
+      });
+      res.status(401).json({ 
+        error: 'Authentication required',
+        details: error instanceof Error ? error.message : 'Unknown error'
+      });
+      return;
+    }
 
-    console.log(`📁 ${uploadedFiles.length} files uploaded`);
+    const projectId = req.headers['x-project-id'] || req.body.projectId || req.query.projectId || 'default';
+    
+    // Create final directory structure
+    const finalDir = path.join('out', userId, projectId);
+    if (!fs.existsSync(finalDir)) {
+      fs.mkdirSync(finalDir, { recursive: true });
+    }
+
+    const uploadedFiles = (req.files as Express.Multer.File[]).map(file => {
+      const videoId = `video_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+      const extension = path.extname(file.originalname);
+      const finalFilename = `${videoId}${extension}`;
+      const finalPath = path.join(finalDir, finalFilename);
+      
+      // Move file from temp to final location
+      fs.renameSync(file.path, finalPath);
+      
+      const relativePath = `${userId}/${projectId}/${finalFilename}`;
+      const fileUrl = `/media/${relativePath}`;
+      const fullUrl = `http://localhost:${port}${fileUrl}`;
+
+      return {
+        filename: finalFilename,
+        originalName: file.originalname,
+        url: fileUrl,
+        fullUrl: fullUrl,
+        size: file.size,
+        path: finalPath,
+        userId: userId,
+        projectId: projectId,
+        videoId: videoId,
+        relativePath: relativePath
+      };
+    });
+
+    console.log(`📁 ${uploadedFiles.length} files uploaded for user ${userId}`);
 
     res.json({
       success: true,
@@ -151,13 +327,30 @@ app.post('/upload-multiple', upload.array('media', 10), (req: Request, res: Resp
     });
   } catch (error) {
     console.error('Bulk upload error:', error);
+    
+    // Clean up temporary files
+    if (req.files) {
+      (req.files as Express.Multer.File[]).forEach(file => {
+        if (fs.existsSync(file.path)) {
+          try {
+            fs.unlinkSync(file.path);
+          } catch (cleanupError) {
+            console.warn('Could not clean up temp file:', cleanupError);
+          }
+        }
+      });
+    }
+    
     res.status(500).json({ error: 'Bulk file upload failed' });
   }
 });
 
 // Clone/copy media file endpoint
-app.post('/clone-media', (req: Request, res: Response): void => {
+app.post('/clone-media', async (req: Request, res: Response): Promise<void> => {
   try {
+    // Authenticate user first
+    const userId = await requireUserId(req);
+    
     const { filename, originalName, suffix } = req.body;
     
     if (!filename) {
@@ -174,26 +367,41 @@ app.post('/clone-media', (req: Request, res: Response): void => {
       return;
     }
     
+    // Additional security check - ensure user can only access their own files
+    const expectedUserPath = path.resolve('out', userId);
+    if (!sourcePath.startsWith(expectedUserPath)) {
+      res.status(403).json({ error: 'Access denied - can only clone your own files' });
+      return;
+    }
+    
     if (!fs.existsSync(sourcePath)) {
       res.status(404).json({ error: 'Source file not found' });
       return;
     }
+    
+    // Extract project ID from source path or use default
+    const pathParts = path.relative(path.resolve('out'), sourcePath).split(path.sep);
+    const sourceProjectId = pathParts.length >= 2 ? pathParts[1] : 'default';
     
     // Generate new filename with timestamp and suffix
     const timestamp = Date.now();
     const sourceExtension = path.extname(decodedFilename);
     const sourceNameWithoutExt = path.basename(decodedFilename, sourceExtension);
     const newFilename = `${sourceNameWithoutExt}_${suffix}_${timestamp}${sourceExtension}`;
-    const destPath = path.resolve('out', newFilename);
+    
+    // Keep the clone in the same user/project directory
+    const destDir = path.resolve('out', userId, sourceProjectId);
+    const destPath = path.join(destDir, newFilename);
     
     // Copy the file
     fs.copyFileSync(sourcePath, destPath);
     
     const fileStats = fs.statSync(destPath);
-    const fileUrl = `/media/${encodeURIComponent(newFilename)}`;
+    const relativePath = `${userId}/${sourceProjectId}/${newFilename}`;
+    const fileUrl = `/media/${relativePath}`;
     const fullUrl = `http://localhost:${port}${fileUrl}`;
     
-    console.log(`📋 File cloned: ${decodedFilename} -> ${newFilename}`);
+    console.log(`📋 File cloned: ${decodedFilename} -> ${relativePath}`);
     
     res.json({
       success: true,
@@ -202,17 +410,25 @@ app.post('/clone-media', (req: Request, res: Response): void => {
       url: fileUrl,
       fullUrl: fullUrl,
       size: fileStats.size,
-      path: destPath
+      path: destPath,
+      relativePath: relativePath
     });
   } catch (error) {
     console.error('Clone error:', error);
-    res.status(500).json({ error: 'Failed to clone file' });
+    if (error instanceof Error && error.message === 'Authentication required') {
+      res.status(401).json({ error: 'Authentication required' });
+    } else {
+      res.status(500).json({ error: 'Failed to clone file' });
+    }
   }
 });
 
 // Delete file endpoint
-app.delete('/media/:filename', (req: Request, res: Response): void => {
+app.delete('/media/:filename', async (req: Request, res: Response): Promise<void> => {
   try {
+    // Authenticate user first
+    const userId = await requireUserId(req);
+    
     const filename = decodeURIComponent(req.params.filename);
     const filePath = path.resolve('out', filename);
     
@@ -222,13 +438,20 @@ app.delete('/media/:filename', (req: Request, res: Response): void => {
       return;
     }
     
+    // Additional security check - ensure user can only delete their own files
+    const expectedUserPath = path.resolve('out', userId);
+    if (!filePath.startsWith(expectedUserPath)) {
+      res.status(403).json({ error: 'Access denied - can only delete your own files' });
+      return;
+    }
+    
     if (!fs.existsSync(filePath)) {
       res.status(404).json({ error: 'File not found' });
       return;
     }
     
     fs.unlinkSync(filePath);
-    console.log(`🗑️ File deleted: ${filename}`);
+    console.log(`🗑️ File deleted by user ${userId}: ${filename}`);
     
     res.json({ 
       success: true, 
@@ -236,7 +459,11 @@ app.delete('/media/:filename', (req: Request, res: Response): void => {
     });
   } catch (error) {
     console.error('Delete error:', error);
-    res.status(500).json({ error: 'Failed to delete file' });
+    if (error instanceof Error && error.message === 'Authentication required') {
+      res.status(401).json({ error: 'Authentication required' });
+    } else {
+      res.status(500).json({ error: 'Failed to delete file' });
+    }
   }
 });
 
@@ -256,6 +483,19 @@ app.get('/health', (req, res) => {
 
 app.post('/render', async (req, res) => {
   try {
+    // Ensure bundle is ready before rendering
+    const currentBundleLocation = await initializeBundle();
+    
+    // Authenticate user and get project info
+    const userId = await requireUserId(req);
+    const projectId = req.headers['x-project-id'] || req.body.projectId || req.query.projectId || 'default';
+    
+    // Create user/project directory structure for renders
+    const renderDir = path.join('out', userId, projectId);
+    if (!fs.existsSync(renderDir)) {
+      fs.mkdirSync(renderDir, { recursive: true });
+    }
+    
     // Get input props from POST body
     const inputProps = {
       timelineData: req.body.timelineData,
@@ -270,7 +510,7 @@ app.post('/render', async (req, res) => {
     console.log("Input props:", JSON.stringify(inputProps, null, 2));
     // Get the composition you want to render
     const composition = await selectComposition({
-      serveUrl: bundleLocation,
+      serveUrl: currentBundleLocation,
       id: compositionId,
       inputProps,
     });
@@ -281,9 +521,9 @@ app.post('/render', async (req, res) => {
     // Render optimized for 4vCPU, 8GB RAM server
     await renderMedia({
       composition,
-      serveUrl: bundleLocation,
+      serveUrl: currentBundleLocation,
       codec: 'h264',
-      outputLocation: `out/${compositionId}.mp4`,
+      outputLocation: path.join(renderDir, `${compositionId}.mp4`),
       inputProps,
       // Optimized settings for server hardware
       concurrency: 3, // Use 3 cores, leave 1 for system
@@ -308,14 +548,18 @@ app.post('/render', async (req, res) => {
     });
 
     console.log('✅ Render completed successfully');
-    res.sendFile(path.resolve(`out/${compositionId}.mp4`));
+    res.sendFile(path.resolve(renderDir, `${compositionId}.mp4`));
 
   } catch (err) {
     console.error('❌ Render failed:', err);
 
     // Clean up failed renders
     try {
-      const outputPath = `out/${compositionId}.mp4`;
+      // Get the same user/project info for cleanup
+      const userId = await requireUserId(req).catch(() => 'anonymous');
+      const projectId = req.headers['x-project-id'] || req.body.projectId || req.query.projectId || 'default';
+      const renderDir = path.join('out', userId, projectId);
+      const outputPath = path.join(renderDir, `${compositionId}.mp4`);
       if (fs.existsSync(outputPath)) {
         fs.unlinkSync(outputPath);
         console.log('🧹 Cleaned up partial file');
@@ -326,28 +570,53 @@ app.post('/render', async (req, res) => {
 
     res.status(500).json({
       error: 'Video rendering failed',
-      message: 'Your laptop might be under heavy load. Try closing other apps and rendering again.',
-      tip: 'Videos are limited to 5 seconds at half resolution for performance.'
+      message: err instanceof Error ? err.message : 'Unknown error occurred',
+      tip: 'Check server logs for more details.'
     });
   }
 });
 
-const port = process.env.PORT || 8000;
-app.listen(port, () => {
-  console.log(`🚀 Server running on http://localhost:${port}`);
-  console.log(`📊 Health check: http://localhost:${port}/health`);
-  console.log(`🎬 Video rendering: POST http://localhost:${port}/render`);
-  console.log(`📁 Media files: http://localhost:${port}/media/`);
-  console.log(`📤 Upload file: POST http://localhost:${port}/upload`);
-  console.log(`📤 Upload multiple: POST http://localhost:${port}/upload-multiple`);
-  console.log(`📋 Clone media: POST http://localhost:${port}/clone-media`);
-  console.log(`🗑️ Delete file: DELETE http://localhost:${port}/media/:filename`);
-  console.log(`🖥️ Optimized for 4vCPU, 8GB RAM server:`);
-  console.log(`   - Multi-threaded processing (3 cores)`);
-  console.log(`   - Balanced quality/speed encoding`);
-  console.log(`   - Full resolution rendering`);
-  console.log(`   - 15-minute timeout for longer videos`);
-  console.log(`📂 Media files are served from: ${path.resolve('out')}`);
+// Initialize bundle when server starts
+async function startServer() {
+  try {
+    console.log('🚀 Starting video render server...');
+    
+    // Initialize bundle in the background
+    initializeBundle().catch(error => {
+      console.warn('⚠️ Bundle initialization failed, will retry on first render request:', error.message);
+    });
+    
+    app.listen(port, '0.0.0.0', () => {
+      console.log(`🚀 Server running on http://localhost:${port}`);
+      console.log(`📁 Files will be stored in hierarchical structure: out/userId/projectId/videoId`);
+    });
+  } catch (error) {
+    console.error('❌ Failed to start server:', error);
+    process.exit(1);
+  }
+}
+
+// Graceful shutdown handling
+process.on('SIGINT', () => {
+  console.log('\n🛑 Received SIGINT, shutting down gracefully...');
+  process.exit(0);
 });
 
+process.on('SIGTERM', () => {
+  console.log('\n🛑 Received SIGTERM, shutting down gracefully...');
+  process.exit(0);
+});
 
+// Start the server
+// Graceful shutdown handling
+process.on('SIGINT', () => {
+  console.log('\n🛑 Received SIGINT, shutting down gracefully...');
+  process.exit(0);
+});
+
+process.on('SIGTERM', () => {
+  console.log('\n🛑 Received SIGTERM, shutting down gracefully...');
+  process.exit(0);
+});
+
+startServer();
