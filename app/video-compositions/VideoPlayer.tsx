@@ -152,6 +152,12 @@ export function TimelineComposition({
         const videoUrl = isRendering
           ? scrubber.mediaUrlRemote || scrubber.mediaUrlLocal
           : scrubber.mediaUrlLocal || scrubber.mediaUrlRemote;
+        
+        // Debug: Only log if there are issues
+        if (scrubber.isMuted === undefined) {
+          console.log('Video isMuted is undefined:', scrubber.id, scrubber.mediaType);
+        }
+        
         content = (
           <AbsoluteFill
             style={{
@@ -165,6 +171,7 @@ export function TimelineComposition({
               src={videoUrl!}
               trimBefore={scrubber.trimBefore || undefined}
               trimAfter={scrubber.trimAfter || undefined}
+              muted={scrubber.isMuted || false} // Mute video audio if specified
             />
           </AbsoluteFill>
         );
@@ -174,11 +181,18 @@ export function TimelineComposition({
         const audioUrl = isRendering
           ? scrubber.mediaUrlRemote || scrubber.mediaUrlLocal
           : scrubber.mediaUrlLocal || scrubber.mediaUrlRemote;
+        
+        // Debug: Only log if there are issues
+        if (scrubber.isMuted === undefined) {
+          console.log('Audio isMuted is undefined:', scrubber.id, scrubber.mediaType);
+        }
+        
         content = (
           <Audio
             src={audioUrl!}
             trimBefore={scrubber.trimBefore || undefined}
             trimAfter={scrubber.trimAfter || undefined}
+            muted={scrubber.isMuted || false} // Allow audio muting if needed
           />
         );
         break;

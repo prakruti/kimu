@@ -16,6 +16,7 @@ import {
   ChevronRight,
   CornerUpLeft,
   CornerUpRight,
+  FileText,
 } from "lucide-react";
 
 // Custom video controls
@@ -118,6 +119,7 @@ export default function TimelineEditor() {
     handleUpdateScrubber,
     handleDeleteScrubber,
     handleDeleteScrubbersByMediaBinId,
+    handleAddScrubberToTrack,
     handleDropOnTrack,
     handleSplitScrubberAtRuler,
     handleZoomIn,
@@ -148,6 +150,7 @@ export default function TimelineEditor() {
     handleAddMediaToBin,
     handleAddTextToBin,
     handleAddGroupToMediaBin,
+    handleImportStoryboard,
     contextMenu,
     handleContextMenu,
     handleDeleteFromContext,
@@ -459,6 +462,32 @@ export default function TimelineEditor() {
     handleAddTrack();
   }, [handleAddTrack]);
 
+  // Handler for storyboard import
+  const handleImportStoryboardClick = useCallback(async () => {
+    const clearTimeline = () => {
+      setTimelineFromServer({
+        tracks: [
+          { id: "track-1", scrubbers: [], transitions: [] }, // Audio track
+          { id: "track-2", scrubbers: [], transitions: [] }, // Video track  
+          { id: "track-3", scrubbers: [], transitions: [] },
+          { id: "track-4", scrubbers: [], transitions: [] },
+        ],
+      });
+    };
+    
+    const addScrubberToTrack = (scrubber: any, trackIndex: number, position: number) => {
+      // Convert track index to track ID
+      const trackId = timeline.tracks[trackIndex]?.id;
+      if (trackId) {
+        handleAddScrubberToTrack(trackId, scrubber);
+      } else {
+        console.error('Track not found at index:', trackIndex);
+      }
+    };
+    
+    await handleImportStoryboard(clearTimeline, addScrubberToTrack);
+  }, [handleImportStoryboard, setTimelineFromServer, handleAddScrubberToTrack, timeline]);
+
   // Handler for multi-selection with Ctrl+click support
   const handleSelectScrubber = useCallback((scrubberId: string | null, ctrlKey: boolean = false) => {
     if (scrubberId === null) {
@@ -712,6 +741,17 @@ export default function TimelineEditor() {
           <Button variant="ghost" size="sm" onClick={handleAddMediaClick} className="h-7 px-2 text-xs">
             <Upload className="h-3 w-3 mr-1" />
             Import
+          </Button>
+
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={handleImportStoryboardClick}
+            className="h-7 px-2 text-xs"
+            title="Import Storyboard JSON"
+          >
+            <FileText className="h-3 w-3 mr-1" />
+            Import Storyboard
           </Button>
 
           <Button

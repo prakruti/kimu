@@ -15,6 +15,29 @@ export interface BaseScrubber {
   // for a middle transition, you will only see its information in the left scrubber.
   left_transition_id: string | null; // only use this for the first scrubber intro
   right_transition_id: string | null; // this is what you use everywhere
+  
+  // Audio control - videos imported from storyboard should be muted by default
+  isMuted?: boolean; // true for videos that should have their audio muted during playback
+}
+
+// Storyboard import types
+export interface StoryboardData {
+  audio_segment: {
+    file_path: string;
+    start_time_sec: number;
+    end_time_sec: number;
+    duration_sec: number;
+  };
+  video_segments: Array<{
+    file_path: string;
+    start_time_sec: number;
+    end_time_sec: number;
+    duration_sec: number;
+    audio_justification_for_cut: string;
+  }>;
+  reason: string;
+  audio_duration_sec: number;
+  video_duration_sec: number;
 }
 
 export interface Transition {

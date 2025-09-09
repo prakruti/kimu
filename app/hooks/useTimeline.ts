@@ -184,6 +184,7 @@ export const useTimeline = () => {
           left_transition_id: scrubber.left_transition_id,
           right_transition_id: scrubber.right_transition_id,
           groupped_scrubbers: scrubber.groupped_scrubbers,
+          isMuted: scrubber.isMuted, // Add isMuted property
         });
       }
     }

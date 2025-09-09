@@ -1,10 +1,11 @@
 import { useState, useCallback, useEffect } from "react"
 import axios from "axios"
-import { type MediaBinItem, type ScrubberState } from "~/components/timeline/types"
+import { type MediaBinItem, type ScrubberState, type StoryboardData, PIXELS_PER_SECOND, FPS } from "~/components/timeline/types"
 import { generateUUID } from "~/utils/uuid"
 import { apiUrl } from "~/utils/api"
 import { useParams } from "react-router";
 import { useAuth } from "~/hooks/useAuth";
+import { toast } from "sonner";
 
 // Delete media file from server
 export const deleteMediaFile = async (
@@ -547,6 +548,220 @@ export const useMediaBin = (
     console.log("Added grouped scrubber to media bin:", newItem.name);
   }, []);
 
+  // Handle storyboard import - uses files already in media bin
+  const handleImportStoryboard = useCallback(async (
+    clearTimeline: () => void,
+    addScrubberToTrack: (scrubber: any, trackIndex: number, position: number) => void
+  ) => {
+    console.log('Starting storyboard import process...');
+    try {
+      // Step 1: Prompt user to select storyboard JSON file
+      console.log('Step 1: Prompting for JSON file selection...');
+      const jsonFile = await new Promise<File>((resolve, reject) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.json';
+        input.onchange = (e) => {
+          const file = (e.target as HTMLInputElement).files?.[0];
+          if (file) {
+            resolve(file);
+          } else {
+            reject(new Error('No JSON file selected'));
+          }
+        };
+        input.click();
+      });
+
+      // Step 2: Parse JSON
+      console.log('Step 2: Parsing JSON file...');
+      const jsonText = await jsonFile.text();
+      const storyboardData: StoryboardData = JSON.parse(jsonText);
+      console.log('JSON parsed successfully');
+      
+      // Validate JSON structure
+      if (!storyboardData.audio_segment || !storyboardData.video_segments) {
+        throw new Error('Invalid storyboard JSON: missing audio_segment or video_segments');
+      }
+      
+      if (!Array.isArray(storyboardData.video_segments) || storyboardData.video_segments.length === 0) {
+        throw new Error('Invalid storyboard JSON: video_segments must be a non-empty array');
+      }
+      
+      console.log('Storyboard data loaded:', {
+        audioSegment: storyboardData.audio_segment,
+        videoSegmentsCount: storyboardData.video_segments.length
+      });
+
+      // Step 3: Check if required files are available in media bin
+      const audioFileName = storyboardData.audio_segment.file_path.split('/').pop() || '';
+      console.log('Looking for audio file:', audioFileName);
+      
+      // Find audio file in media bin (match by filename or accept any audio file)
+      const audioItem = mediaBinItems.find(item => 
+        item.mediaType === 'audio' && (
+          item.name === audioFileName || 
+          item.name.includes(audioFileName.split('.')[0]) ||
+          audioFileName.includes(item.name.split('.')[0])
+        )
+      ) || mediaBinItems.find(item => item.mediaType === 'audio'); // Fallback to any audio file
+      
+      if (!audioItem) {
+        throw new Error('No audio file found in media bin. Please import the audio file first.');
+      }
+      
+      console.log('Found audio file:', audioItem.name);
+
+      // Find video files in media bin
+      const missingVideos: string[] = [];
+      const videoItems: { item: MediaBinItem; segment: any }[] = [];
+      
+      for (const segment of storyboardData.video_segments) {
+        const videoFileName = segment.file_path;
+        console.log('Looking for video file:', videoFileName);
+        
+        // Try to match by exact name first, then by partial name
+        const videoItem = mediaBinItems.find(item => 
+          item.mediaType === 'video' && (
+            item.name === videoFileName ||
+            item.name.includes(videoFileName.split('.')[0]) ||
+            videoFileName.includes(item.name.split('.')[0])
+          )
+        );
+        
+        if (videoItem) {
+          console.log('Found video file:', videoItem.name, 'for segment:', videoFileName);
+          videoItems.push({ item: videoItem, segment });
+        } else {
+          console.log('Missing video file:', videoFileName);
+          missingVideos.push(videoFileName);
+        }
+      }
+      
+      if (missingVideos.length > 0) {
+        throw new Error(`Missing video files in media bin: ${missingVideos.join(', ')}. Please import these files first.`);
+      }
+
+      console.log('All required files found in media bin!');
+      
+      // Step 4: Clear existing timeline (but keep media bin)
+      clearTimeline();
+      toast.success("Arranging timeline according to storyboard...");
+
+      // Step 5: Add audio to Track 1 with trimming
+      const fullAudioDuration = audioItem.durationInSeconds;
+      
+      // Calculate trim values for audio
+      const audioTrimBefore = Math.round(storyboardData.audio_segment.start_time_sec * FPS);
+      const audioTrimAfter = Math.round((fullAudioDuration - storyboardData.audio_segment.end_time_sec) * FPS);
+      
+      // Fix audio trim calculation - only apply if meaningful
+      let validAudioTrimBefore: number | null = null;
+      let validAudioTrimAfter: number | null = null;
+      
+      // Only apply trimming if there's a meaningful difference (at least 30 frames = 1 second)
+      if (audioTrimBefore > 30) {
+        validAudioTrimBefore = audioTrimBefore;
+      }
+      if (audioTrimAfter > 30 && audioTrimAfter > (validAudioTrimBefore || 0) + 30) {
+        validAudioTrimAfter = audioTrimAfter;
+      }
+      
+      console.log('Audio trim values:', {
+        originalDuration: fullAudioDuration,
+        segmentStart: storyboardData.audio_segment.start_time_sec,
+        segmentEnd: storyboardData.audio_segment.end_time_sec,
+        segmentDuration: storyboardData.audio_segment.duration_sec,
+        trimBefore: validAudioTrimBefore,
+        trimAfter: validAudioTrimAfter
+      });
+      
+      // Create audio scrubber for timeline
+      const audioScrubber = {
+        ...audioItem,
+        id: generateUUID(), // Generate unique ID for the scrubber instance
+        left: 0,
+        y: 0,
+        width: storyboardData.audio_segment.duration_sec * PIXELS_PER_SECOND,
+        sourceMediaBinId: audioItem.id, // Keep reference to original media bin item
+        left_player: 0,
+        top_player: 0,
+        width_player: 1920,
+        height_player: 1080,
+        is_dragging: false,
+        trimBefore: validAudioTrimBefore,
+        trimAfter: validAudioTrimAfter,
+        durationInSeconds: storyboardData.audio_segment.duration_sec,
+        isMuted: false, // Audio should play
+      };
+      
+      addScrubberToTrack(audioScrubber, 0, 0);
+      console.log('Added audio to Track 1');
+
+      // Step 6: Add videos to Track 2 sequentially with trimming
+      let currentPosition = 0;
+      
+      for (let i = 0; i < videoItems.length; i++) {
+        const { item: videoItem, segment } = videoItems[i];
+        
+        // Calculate trim values for video
+        const videoTrimBefore = Math.round(segment.start_time_sec * FPS);
+        const videoTrimAfter = Math.round((videoItem.durationInSeconds - segment.end_time_sec) * FPS);
+        
+        // Fix trim calculation - if the calculated values are too close, use null (no trimming)
+        let validTrimBefore: number | null = null;
+        let validTrimAfter: number | null = null;
+        
+        // Only apply trimming if there's a meaningful difference (at least 30 frames = 1 second)
+        if (videoTrimBefore > 30) {
+          validTrimBefore = videoTrimBefore;
+        }
+        if (videoTrimAfter > 30 && videoTrimAfter > (validTrimBefore || 0) + 30) {
+          validTrimAfter = videoTrimAfter;
+        }
+        
+        console.log(`Video ${i + 1} trim values:`, {
+          originalDuration: videoItem.durationInSeconds,
+          segmentStart: segment.start_time_sec,
+          segmentEnd: segment.end_time_sec,
+          segmentDuration: segment.duration_sec,
+          trimBefore: validTrimBefore,
+          trimAfter: validTrimAfter
+        });
+        
+        // Create video scrubber for timeline with unique ID
+        const videoScrubber = {
+          ...videoItem,
+          id: generateUUID(), // Generate unique ID for each scrubber instance
+          left: currentPosition,
+          y: 1,
+          width: segment.duration_sec * PIXELS_PER_SECOND,
+          sourceMediaBinId: videoItem.id, // Keep reference to original media bin item
+          left_player: 0,
+          top_player: 0,
+          width_player: videoItem.media_width,
+          height_player: videoItem.media_height,
+          is_dragging: false,
+          trimBefore: validTrimBefore,
+          trimAfter: validTrimAfter,
+          durationInSeconds: segment.duration_sec,
+          isMuted: true, // Videos should be muted
+        };
+        
+        addScrubberToTrack(videoScrubber, 1, currentPosition);
+        console.log(`Added video ${i + 1} to Track 2:`, videoItem.name, 'with ID:', videoScrubber.id);
+        
+        // Move position for next video
+        currentPosition += segment.duration_sec * PIXELS_PER_SECOND;
+      }
+      
+      toast.success(`Successfully arranged timeline with ${storyboardData.video_segments.length} video segments!`);
+      
+    } catch (error) {
+      console.error("Error importing storyboard:", error);
+      toast.error(`Failed to import storyboard: ${error instanceof Error ? error.message : "Unknown error"}`);
+    }
+  }, [mediaBinItems]);
+
   return {
     mediaBinItems,
     isMediaLoading,
@@ -557,6 +772,7 @@ export const useMediaBin = (
     handleDeleteMedia,
     handleSplitAudio,
     handleAddGroupToMediaBin,
+    handleImportStoryboard,
     contextMenu,
     handleContextMenu,
     handleDeleteFromContext,
