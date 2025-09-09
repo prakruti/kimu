@@ -201,8 +201,11 @@ app.post('/upload', upload.single('media'), async (req: Request, res: Response):
     }
 
     const projectId = req.headers['x-project-id'] || req.body.projectId || req.query.projectId || 'default';
-    const videoId = req.body.videoId || `video_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-    const extension = path.extname(req.file.originalname);
+    
+    // Use original filename, but ensure it's safe and unique if needed
+    const originalName = req.file.originalname;
+    const extension = path.extname(originalName);
+    const nameWithoutExt = path.basename(originalName, extension);
     
     // Create final directory structure
     const finalDir = path.join('out', userId, projectId);
@@ -210,8 +213,14 @@ app.post('/upload', upload.single('media'), async (req: Request, res: Response):
       fs.mkdirSync(finalDir, { recursive: true });
     }
     
-    // Generate final filename
-    const finalFilename = `${videoId}${extension}`;
+    // Check if file already exists and make it unique if necessary
+    let finalFilename = originalName;
+    let counter = 1;
+    while (fs.existsSync(path.join(finalDir, finalFilename))) {
+      finalFilename = `${nameWithoutExt}_${counter}${extension}`;
+      counter++;
+    }
+    
     const finalPath = path.join(finalDir, finalFilename);
     
     // Move file from temp to final location
@@ -234,7 +243,7 @@ app.post('/upload', upload.single('media'), async (req: Request, res: Response):
       path: finalPath,
       userId: userId,
       projectId: projectId,
-      videoId: videoId,
+      videoId: finalFilename, // Assuming videoId is the final filename
       relativePath: relativePath
     });
   } catch (error) {
@@ -293,9 +302,19 @@ app.post('/upload-multiple', upload.array('media', 10), async (req: Request, res
     }
 
     const uploadedFiles = (req.files as Express.Multer.File[]).map(file => {
-      const videoId = `video_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-      const extension = path.extname(file.originalname);
-      const finalFilename = `${videoId}${extension}`;
+      // Use original filename, but ensure it's safe and unique if needed
+      const originalName = file.originalname;
+      const extension = path.extname(originalName);
+      const nameWithoutExt = path.basename(originalName, extension);
+      
+      // Check if file already exists and make it unique if necessary
+      let finalFilename = originalName;
+      let counter = 1;
+      while (fs.existsSync(path.join(finalDir, finalFilename))) {
+        finalFilename = `${nameWithoutExt}_${counter}${extension}`;
+        counter++;
+      }
+      
       const finalPath = path.join(finalDir, finalFilename);
       
       // Move file from temp to final location
@@ -314,7 +333,7 @@ app.post('/upload-multiple', upload.array('media', 10), async (req: Request, res
         path: finalPath,
         userId: userId,
         projectId: projectId,
-        videoId: videoId,
+        videoId: finalFilename, // Use the final filename as videoId
         relativePath: relativePath
       };
     });
